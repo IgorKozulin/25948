@@ -22,7 +22,31 @@ static int send_all(int fd, const char *data, size_t count) {
     return 0;
 }
 
-int main(void) {
+// Отправляет одно сообщение и сообщает об ошибке; 0 — успех, -1 — ошибка
+static int send_message(int conn, const char *text) {
+    size_t len = strlen(text);
+    int shown = (int)len;
+    if (shown > 0 && text[shown - 1] == '\n') shown--;  // без \n в выводе
+
+    printf("[CLIENT] Отправляю: %.*s\n", shown, text);
+    fflush(stdout);
+
+    if (send_all(conn, text, len) == -1) {
+        if (errno == EPIPE)
+            fprintf(stderr, "[CLIENT] Сервер закрыл соединение\n");
+        else
+            perror("write");
+        return -1;
+    }
+    return 0;
+}
+
+// Использование:
+//   ./uds_client                   — отправляет три готовых сообщения
+//   ./uds_client "Hello" "World"   — каждый аргумент отправляется строкой
+//   ./uds_client -i                — вводите строки с клавиатуры (Ctrl+D или
+//                                    пустая строка — конец)
+int main(int argc, char *argv[]) {
     int conn;
     struct sockaddr_un remote;
 
@@ -46,23 +70,45 @@ int main(void) {
 
     printf("Подключено к серверу. Отправка сообщений...\n");
 
-    const char *texts[] = {
-        "Hello World!\n",
-        "This is a Test Message!!!\n",
-        "Unix domain sockets are awesome.\n",
-    };
-    size_t total = sizeof(texts) / sizeof(texts[0]);
-
-    for (size_t k = 0; k < total; k++) {
-        printf("[CLIENT] Отправляю: %.*s\n",
-               (int)(strlen(texts[k]) - 1), texts[k]);  // без завершающего \n
-        if (send_all(conn, texts[k], strlen(texts[k])) == -1) {
-            if (errno == EPIPE)
-                fprintf(stderr, "[CLIENT] Сервер закрыл соединение\n");
-            else
-                perror("write");
-            close(conn);
-            return EXIT_FAILURE;
+    if (argc == 1) {
+        // Режим 0 (по умолчанию): три готовых сообщения
+        const char *defaults[] = {
+            "Hello World!\n",
+            "This is a Test Message!!!\n",
+            "Unix domain sockets are awesome.\n",
+        };
+        for (size_t k = 0; k < sizeof(defaults) / sizeof(defaults[0]); k++) {
+            if (send_message(conn, defaults[k]) == -1) {
+                close(conn);
+                return EXIT_FAILURE;
+            }
+        }
+    } else if (strcmp(argv[1], "-i") != 0) {
+        // Режим 1: сообщения берутся из аргументов командной строки
+        for (int k = 1; k < argc; k++) {
+            char line[1024];
+            snprintf(line, sizeof(line), "%s\n", argv[k]);
+            if (send_message(conn, line) == -1) {
+                close(conn);
+                return EXIT_FAILURE;
+            }
+        }
+    } else {
+        // Режим 2 (флаг -i): сообщения вводятся с клавиатуры (или из pipe/файла)
+        char line[1024];
+        printf("Вводите текст (пустая строка или Ctrl+D — конец):\n");
+        for (;;) {
+            printf("> ");
+            fflush(stdout);
+            if (fgets(line, sizeof(line), stdin) == NULL) {
+                printf("\n");
+                break;
+            }
+            if (line[0] == '\n') break;
+            if (send_message(conn, line) == -1) {
+                close(conn);
+                return EXIT_FAILURE;
+            }
         }
     }
 
